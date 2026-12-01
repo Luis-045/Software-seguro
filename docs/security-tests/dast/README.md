@@ -1,6 +1,6 @@
 # DAST · ZAP baseline contra la SPA desplegada (dev)
 
-Evidencia de la prueba dinámica pasiva previa a las correcciones. Los reportes originales están en [`antes/`](antes/):
+Evidencia de la prueba dinámica pasiva antes y después de las correcciones. Los reportes originales están en [`antes/`](antes/) y [`despues/`](despues/) (ver [Después de la corrección](#después-de-la-corrección)):
 
 - [`zap-baseline.html`](antes/zap-baseline.html)
 - [`zap-baseline.xml`](antes/zap-baseline.xml)
@@ -85,12 +85,42 @@ Esta prueba sirvió para decidir si se podía quitar `'unsafe-inline'` de `style
 
 **Límites.** Solo se renderizó la vista sin sesión. Las vistas autenticadas usan el mismo componente y la misma plantilla, sin estilos inline según el análisis estático, pero no se recorrieron en el navegador. El script del servidor no está versionado en el repo. Si en el futuro se añaden `styles`/`styleUrl` a un componente o atributos `style=`, la CSP los bloqueará (lo advierte un comentario en `infra/app.ts`). En ese caso habría que mover los estilos a `src/styles.css` o adoptar un nonce.
 
+## Después de la corrección
+
+El commit `2b17136` (rama `fix/cabeceras-seguridad`) se desplegó en `Chat-dev` el 1 de diciembre de 2026 a las 20:26 UTC. Ese commit añade `form-action 'self'`, quita `'unsafe-inline'` de `style-src` y añade `Permissions-Policy`.
+
+Después se repitió el baseline:
+
+| Campo | Valor |
+| --- | --- |
+| Imagen | La misma: `ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c` (ZAP 2.17.1) |
+| Comando | El mismo comando y el mismo objetivo que en [Ejecución](#ejecución) |
+| Fecha | 1 de diciembre de 2026, 20:33:48 UTC (atributo `created` de `despues/zap-baseline.xml`) |
+| Reportes | [`despues/zap-baseline.html`](despues/zap-baseline.html), [`despues/zap-baseline.xml`](despues/zap-baseline.xml), [`despues/zap-baseline.md`](despues/zap-baseline.md) |
+
+CSP observada después del despliegue (evidencia de 10055 en `despues/zap-baseline.md`):
+
+```
+default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; img-src 'self' https: data:; connect-src 'self' https://*.execute-api.us-east-1.amazonaws.com wss://k9zt4db0z7.execute-api.us-east-1.amazonaws.com/dev https://softseg-chat-dev.auth.us-east-1.amazoncognito.com
+```
+
+| Concepto | Antes | Después |
+| --- | --- | --- |
+| Resultado de `zap-baseline.py` (consola) | 0 FAIL, 7 WARN, 61 PASS | 0 FAIL, 6 WARN, 62 PASS |
+| 10063 · Permissions Policy Header Not Set | WARN (3 instancias) | **Resuelta**: ya no aparece en el reporte |
+| 10055 · CSP: Failure to Define Directive with No Fallback (`form-action`) | WARN (3) | **Resuelta** |
+| 10055 · CSP: style-src unsafe-inline | WARN (3) | **Resuelta** |
+| 10055 · CSP: Wildcard Directive (`img-src https:`) | WARN (3) | Se mantiene: **riesgo aceptado** mientras los avatares sean URL HTTPS externas (H-15 / T-07) |
+| 10036, 10015, 10049, 90004, 10109 | WARN, aceptadas | Sin cambios, aceptadas con la misma justificación |
+
+10055 sigue contando como WARN, pero solo por el comodín de `img-src`. Los totales de PASS y WARN proceden de la salida de consola, porque los reportes no incluyen las reglas que pasan. La lista de alertas de `despues/zap-baseline.xml` (6 reglas) es coherente con 6 WARN.
+
 ## Seguimiento
 
 | Acción | Origen | Estado |
 | --- | --- | --- |
-| Añadir `form-action 'self'` y quitar `'unsafe-inline'` de `style-src` en `infra/app.ts:225-230` | 10055 · T-06 / H-23 | Hecho en la rama `fix/cabeceras-seguridad` (commit `2b17136`); falta desplegarlo |
-| Restringir `img-src` a `'self'` cuando los avatares se sirvan desde el propio dominio | 10055 · T-07 / H-15 | Pendiente |
-| Añadir `Permissions-Policy` (`camera=(), microphone=(), geolocation=(), payment=(), usb=()`) a la `ResponseHeadersPolicy` | 10063 · RS-18 | Hecho en la rama `fix/cabeceras-seguridad` (commit `2b17136`); falta desplegarlo |
-| Repetir el baseline tras desplegar y guardar el resultado en `docs/security-tests/dast/despues/` | — | Pendiente |
+| Añadir `form-action 'self'` y quitar `'unsafe-inline'` de `style-src` en `infra/app.ts:225-230` | 10055 · T-06 / H-23 | Desplegado y verificado con ZAP (commit `2b17136`, 1 de diciembre de 2026) |
+| Restringir `img-src` a `'self'` cuando los avatares se sirvan desde el propio dominio | 10055 · T-07 / H-15 | Pendiente (riesgo aceptado hasta entonces) |
+| Añadir `Permissions-Policy` (`camera=(), microphone=(), geolocation=(), payment=(), usb=()`) a la `ResponseHeadersPolicy` | 10063 · RS-18 | Desplegado y verificado con ZAP (commit `2b17136`, 1 de diciembre de 2026) |
+| Repetir el baseline tras desplegar y guardar el resultado en `docs/security-tests/dast/despues/` | — | Desplegado y verificado con ZAP ([Después de la corrección](#después-de-la-corrección)) |
 | Escaneo autenticado de la API HTTP y del WebSocket | Alcance | Pentest |
