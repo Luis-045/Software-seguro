@@ -36,6 +36,13 @@ jobs:
           npm run build
           npm run synth -- --quiet -c stage=dev
 
+      # The deploy job reuses this assembly (--app cdk.out), so a wrong Cognito
+      # domain must be caught here: changing it would replace the user pool domain.
+      - name: Check the pinned Cognito domain
+        run: |
+          jq -e '[.Resources[] | select(.Type == "AWS::Cognito::UserPoolDomain") | .Properties.Domain]
+                 == ["softseg-chat-dev"]' cdk.out/Chat-dev.template.json
+
       - name: Package the verified assembly
         if: github.ref == 'refs/heads/main'
         run: tar -czf cloud-assembly.tar.gz -C cdk.out .

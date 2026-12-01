@@ -96,6 +96,21 @@ Efecto secundario del lockfile regenerado: npm marcó como `dev: true` las copia
 - **`npm run build` antes de `cdk synth`.** `infra/app.ts` aborta si no existe `dist/chat/index.html`.
 - **Forks.** En los PR que vienen de forks, GitHub rebaja `security-events` a lectura y la subida de CodeQL puede fallar.
 
+## Despliegue (`deploy-chat.yml`) y riesgos aceptados
+
+- **Dominio de Cognito fijado por stage.** `cdk.json` define `context.stages.dev.domainPrefix = softseg-chat-dev`, y `infra/app.ts` lee primero `-c clave=valor` y después `context.stages.<stage>`.
+  - Sin esto, el synth de CI (sin credenciales y sin `-c domainPrefix`) generaba `chat-dev-<ACCOUNT_ID>`. Como el job `deploy` reutiliza ese ensamblado (`--app cdk.out`), habría intentado reemplazar el dominio del user pool.
+  - Los demás stages no cambian: siguen con `chat-<stage>-<ACCOUNT_ID>` salvo que tengan su propia entrada.
+  - El job `verify` comprueba con `jq` que la plantilla tenga exactamente `Domain: softseg-chat-dev` antes de empaquetar el ensamblado.
+- **Riesgo aceptado: el `cfn-exec-role` del bootstrap de CDK tiene `AdministratorAccess`.** Es la configuración por defecto de `cdk bootstrap`.
+  - El rol OIDC de GitHub (`github-oidc-deploy`) tiene una política mínima: `cloudformation:DescribeStacks` sobre `Chat-dev` y `sts:AssumeRole` sobre los roles `deploy` y `file-publishing` del bootstrap.
+  - Aun así, a través del rol `deploy`, CloudFormation ejecuta los cambios con el `cfn-exec-role`. En la práctica, cualquier cambio que llegue a `main` puede crear o modificar cualquier recurso de la cuenta.
+  - Lo mitigan:
+    - el despliegue solo corre desde `main` (`if:` del job y `sub` del token OIDC),
+    - el ensamblado se verifica y se sintetiza en `verify`,
+    - el pipeline de seguridad corre sobre cada PR.
+  - **Mejora futura:** hacer de nuevo el bootstrap con `--cloudformation-execution-policies`, usando una política administrada limitada a los servicios del stack: Cognito, Lambda, DynamoDB, API Gateway v2, CloudFront, WAF, S3, CloudWatch Logs, SQS, ElastiCache, los roles IAM propios del stack y la lectura de Secrets Manager. Opcionalmente, añadir `environment:` con revisores obligatorios. Eso cambia el `sub` del token, así que habría que actualizar la política de confianza del rol.
+
 ## Herramientas vistas en clase y equivalentes aquí
 
 | Herramienta de clase | Usada aquí | Por qué |
