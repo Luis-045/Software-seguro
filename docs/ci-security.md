@@ -64,6 +64,18 @@ Ambos se ejecutaron con los bloques `run:` del workflow, sin cambios, y en local
 
   Así detecta regresiones en recursos nuevos, que es justo lo que pasó en este cambio.
 
+## Ciclo completo: hallazgo → bloqueo → corrección (cross-spawn)
+
+| Paso | Qué pasó | Evidencia |
+|---|---|---|
+| 1. Hallazgo | Se publica GHSA-ghv9-86vm-4v8m (crítico, inyección de comandos en Windows al lanzar archivos *batch*) para `cross-spawn` ≤ 7.0.6. El lockfile tiene 7.0.6 como dependencia de desarrollo por `@angular/cli` → `@modelcontextprotocol/sdk`. | `security-tests/despues/osv-scanner.md` (OSV, CVSS 9.2) y `npm audit` local sobre `59d1a40` |
+| 2. Bloqueo | En el primer push del workflow (`cc6bf5a`), el job `npm-audit` falla con exit 1 y la corrida queda en rojo. Los otros 6 jobs pasan; Checkov y OSV quedan en modo reporte, con sus avisos. Grype no lo detectó porque su base aún no tenía el aviso. | [Corrida 46713761612](https://github.com/Luis-045/Software-seguro/actions/runs/46713761612) |
+| 3. Corrección | Se añade el override `"cross-spawn@>=7.0.0 <7.1.0": "7.1.0"` en `package.json`, con el mismo estilo que los de glob y minimatch, y se regenera el lockfile con `npm install --package-lock-only`. | Commit `fix(deps): override cross-spawn to 7.1.0 (GHSA-ghv9-86vm-4v8m)` |
+| 4. Verificación local | `npm ls cross-spawn` muestra `7.1.0 overridden`. `npm audit --audit-level=high` sale con 0 (quedan 3 moderados de glob). `npm run check` sale con 0, `npm test` da 15/15 y `npm run build` compila. | Ejecución local del 2026-12-01 |
+| 5. Cierre | La corrida siguiente del workflow, sobre el commit de la corrección, debe salir en verde. | Actions → *CI security* → rama `ci/seguridad-pipeline` |
+
+Efecto secundario del lockfile regenerado: npm marcó como `dev: true` las copias de primer nivel de `minimatch`, `semver`, `brace-expansion`, `balanced-match` y `@isaacs/nonrecursive-glob-match`. Es correcto. La única dependencia de producción que las usa, `aws-cdk-lib`, trae sus propias copias empaquetadas (`bundleDependencies`), así que las de primer nivel solo las usan herramientas de desarrollo.
+
 ## Decisiones y limitaciones conocidas
 
 - **Dependencias de desarrollo en el SBOM.** Syft las omite por defecto (`javascript.include-dev-dependencies: false`). Se activa `SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true` (opción confirmada en el código de syft v1.57.2: `cmd/syft/internal/options/javascript.go`) porque esbuild, Angular CLI y la cadena de `cdk synth` corren en el pipeline. Sin la opción, el SBOM tenía 95 componentes y no incluía esbuild, `@angular/cli` ni glob. Con ella tiene 633.
