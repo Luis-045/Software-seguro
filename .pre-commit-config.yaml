@@ -1,0 +1,10 @@
+# Local secret scan before each commit (same tool as the CI gitleaks job).
+# Install: pipx install pre-commit && pre-commit install
+# rev is the commit of tag v8.30.1 (lightweight tag), checked with:
+#   git ls-remote --tags https://github.com/gitleaks/gitleaks.git 'refs/tags/v8.30.1*'
+# Hook id taken from .pre-commit-hooks.yaml at that tag.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
