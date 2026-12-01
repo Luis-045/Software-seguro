@@ -59,14 +59,38 @@ Las 7 WARN corresponden a 7 reglas (plugin ID). Algunas reglas agrupan varios ti
 
 Las dos rutas devuelven **403** porque el bucket no contiene esos objetos. Es el comportamiento de S3 detrás de CloudFront con OAC: la política del bucket concede `s3:GetObject` a la distribución, pero no `s3:ListBucket`, así que S3 responde *AccessDenied* (403) en lugar de 404 a las claves inexistentes (`infra/app.ts:38,50`). No expone contenido ni el listado del bucket. Si se quisiera un 404 o el `index.html` para rutas de la SPA, haría falta una respuesta de error personalizada en CloudFront, lo que se puede valorar junto con el enrutamiento de Angular.
 
-**Punto abierto.** La alerta 10049 (*Non-Storable Content*) también registra una respuesta **403 en la raíz** (`https://d19t42cs5it98.cloudfront.net`), mientras que otra respuesta de la raíz sí fue cacheable. El reporte no permite saber qué petición la produjo. Queda pendiente reproducirla (por ejemplo, con `curl -sI` contra la raíz con y sin barra final) antes de cerrar la evidencia.
+**403 en la raíz: cerrado.** La alerta 10049 (*Non-Storable Content*) también registraba una respuesta **403 en la raíz** (`https://d19t42cs5it98.cloudfront.net`), mientras que otra respuesta de la raíz sí fue cacheable. El 1 de diciembre de 2026, el equipo comprobó con `curl -sI` que las tres variantes devuelven **200**:
+
+- `https://d19t42cs5it98.cloudfront.net/`
+- `https://d19t42cs5it98.cloudfront.net` (sin barra final)
+- `https://d19t42cs5it98.cloudfront.net/index.html`
+
+La raíz sirve `index.html` como `defaultRootObject` (`infra/app.ts:49`). Por tanto, el 403 de 10049 vino de una petición generada por el spider de ZAP hacia una clave inexistente en el bucket, el mismo comportamiento de S3 con OAC descrito arriba, y no de la página principal.
+
+## Prueba local de la CSP sin `'unsafe-inline'`
+
+Esta prueba sirvió para decidir si se podía quitar `'unsafe-inline'` de `style-src` (seguimiento de 10055 · T-06 / H-23) sin romper Angular. Se hizo el 1 de diciembre de 2026 sobre el build de producción (`npm run build`, bundle `main-MPDL2PNB.js`, el mismo hash que el desplegado).
+
+**Análisis estático del build**
+
+- `dist/chat/browser/index.html` no contiene `<style>` ni atributos `style=`, y carga los estilos solo con `<link rel="stylesheet" href="styles-….css">`. `angular.json` desactiva `inlineCritical`.
+- El único componente (`src/main.ts`, con `templateUrl: './chat.html'`) se compila con `encapsulation: 2` (`ViewEncapsulation.None`) y sin array `styles`. En el bundle no hay ninguna definición de componente con `styles: [...]`, así que Angular no inserta elementos `<style>` en tiempo de ejecución.
+- `src/chat.html` no usa `style=`, `[style]` ni `ngStyle`. Los estilos dinámicos de Angular (`Renderer2.setStyle`) van por CSSOM (`element.style`), que la CSP no restringe.
+
+**Prueba en navegador**
+
+- Un servidor Node local en `127.0.0.1` sirvió `dist/chat/browser` con la CSP propuesta (`style-src 'self'`, `form-action 'self'` y el resto de directivas de `infra/app.ts`). `connect-src` se dejó en `'self'` y se añadió `report-uri` hacia el propio servidor para registrar violaciones. Se usó un `config.json` de prueba.
+- Chromium headless (`--headless=new --dump-dom`) cargó la SPA. Se renderizó completa (cabecera, bienvenida y botones de inicio de sesión) y el servidor registró **0 violaciones de CSP**.
+- **Control positivo:** una página con `<style>` inline y un atributo `style=`, servida con la misma CSP, generó **2 violaciones** (`style-src-elem` y `style-src-attr`). Esto confirma que el mecanismo detecta estilos inline.
+
+**Límites.** Solo se renderizó la vista sin sesión. Las vistas autenticadas usan el mismo componente y la misma plantilla, sin estilos inline según el análisis estático, pero no se recorrieron en el navegador. El script del servidor no está versionado en el repo. Si en el futuro se añaden `styles`/`styleUrl` a un componente o atributos `style=`, la CSP los bloqueará (lo advierte un comentario en `infra/app.ts`). En ese caso habría que mover los estilos a `src/styles.css` o adoptar un nonce.
 
 ## Seguimiento
 
 | Acción | Origen | Estado |
 | --- | --- | --- |
-| Añadir `form-action 'self'` y quitar `'unsafe-inline'` de `style-src` en `infra/app.ts:225-230` | 10055 · T-06 / H-23 | Pendiente |
+| Añadir `form-action 'self'` y quitar `'unsafe-inline'` de `style-src` en `infra/app.ts:225-230` | 10055 · T-06 / H-23 | Hecho en la rama `fix/cabeceras-seguridad` (commit `2b17136`); falta desplegarlo |
 | Restringir `img-src` a `'self'` cuando los avatares se sirvan desde el propio dominio | 10055 · T-07 / H-15 | Pendiente |
-| Añadir `Permissions-Policy` a la `ResponseHeadersPolicy` | 10063 · RS-18 | Pendiente |
+| Añadir `Permissions-Policy` (`camera=(), microphone=(), geolocation=(), payment=(), usb=()`) a la `ResponseHeadersPolicy` | 10063 · RS-18 | Hecho en la rama `fix/cabeceras-seguridad` (commit `2b17136`); falta desplegarlo |
 | Repetir el baseline tras desplegar y guardar el resultado en `docs/security-tests/dast/despues/` | — | Pendiente |
 | Escaneo autenticado de la API HTTP y del WebSocket | Alcance | Pentest |
