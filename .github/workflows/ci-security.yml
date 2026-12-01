@@ -1,0 +1,237 @@
+# Security checks on every push/PR. No AWS credentials, no deployment.
+# Pins (actions by commit SHA, images by digest) and how they were verified:
+# see docs/ci-security.md.
+name: CI security
+
+on:
+  push:
+    branches: [main, 'ci/**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: 'Make OSV-Scanner and Checkov blocking'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 'true' only on a manual run with strict checked; push/PR stay report-only.
+  STRICT: ${{ github.event_name == 'workflow_dispatch' && inputs.strict && 'true' || 'false' }}
+
+jobs:
+  gitleaks:
+    name: Secrets (gitleaks, full history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # safe.directory is passed explicitly so a different checkout owner
+      # never triggers git's "dubious ownership" error inside the container.
+      - name: Scan full git history
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --redact --verbose --no-banner --exit-code 1
+
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same rule packs and flags as the manual test. The packs are downloaded
+      # from semgrep.dev on each run (not pinned).
+      - name: Semgrep scan
+        run: >
+          semgrep scan --oss-only --metrics off --disable-version-check --error
+          --config p/default --config p/typescript src server infra
+
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write   # upload results to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:javascript-typescript
+
+  npm-audit:
+    name: SCA (npm audit, high+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm audit --package-lock-only --audit-level=high
+
+  sbom-grype:
+    name: SBOM (Syft) + Grype gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Dev dependencies are included on purpose: aws-cdk-lib's tooling, esbuild and
+      # Angular CLI run in the build/synth pipeline. Syft skips them by default.
+      - name: Generate CycloneDX SBOM
+        run: |
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/src" \
+            --tmpfs /tmp:rw,mode=1777 -e XDG_CACHE_HOME=/tmp/cache \
+            -e SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true \
+            anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a \
+            scan file:/src/package-lock.json -o cyclonedx-json=/src/reports/sbom.cdx.json
+      # Blocking gate. The binary is pinned; the vulnerability DB is downloaded on
+      # each run, so the result can change without any code change.
+      - name: Grype (fail on fixable critical)
+        run: |
+          set +e
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/src" \
+            --tmpfs /tmp:rw,mode=1777 -e XDG_CACHE_HOME=/tmp/cache \
+            anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
+            sbom:/src/reports/sbom.cdx.json --only-fixed --fail-on critical | tee reports/grype.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "## Grype (exit $rc, --only-fixed --fail-on critical)"
+            echo '```'
+            cat reports/grype.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sbom-grype
+          path: reports/
+          if-no-files-found: warn
+
+  # REPORT-ONLY by design. OSV-Scanner has no severity threshold, so it would
+  # block on any moderate dev-tool advisory; critical/high issues are already
+  # gated by npm-audit and sbom-grype. Run manually with strict=true to enforce.
+  # See docs/ci-security.md ("Recomendación").
+  osv-scanner:
+    name: SCA (OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan lockfile
+        id: scan
+        run: |
+          mkdir -p reports
+          set +e
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/src" -w /src \
+            ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source --lockfile=package-lock.json --format=markdown --output-file=reports/osv-scanner.md
+          rc=$?
+          set -e
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          {
+            echo "## OSV-Scanner (exit $rc, strict=$STRICT)"
+            cat reports/osv-scanner.md 2>/dev/null || echo '_No report produced._'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: osv-scanner-report
+          path: reports/
+          if-no-files-found: warn
+      - name: Enforce or warn
+        env:
+          RC: ${{ steps.scan.outputs.rc }}
+        run: |
+          [ "$RC" = 0 ] && exit 0
+          if [ "$STRICT" = true ]; then echo "::error::OSV-Scanner found vulnerabilities (exit $RC)"; exit 1; fi
+          echo "::warning::OSV-Scanner found vulnerabilities (exit $RC); report-only mode"
+
+  # REPORT-ONLY for now. The security fixes (59d1a40) cleared CKV_AWS_95, but
+  # 45 checks still fail. Becomes blocking (drop the STRICT gate) once each is
+  # fixed or listed in --skip-check with a reason in docs/ci-security.md.
+  # Run manually with strict=true to enforce today.
+  iac:
+    name: IaC (cdk synth + Checkov)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AWS_EC2_METADATA_DISABLED: 'true'
+      CDK_DISABLE_CLI_TELEMETRY: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # infra/app.ts requires dist/chat/index.html, so build before synth.
+      - run: npm run build
+      - name: cdk synth (no AWS credentials)
+        run: npx --no-install cdk synth Chat-dev -c stage=dev --quiet
+      - name: Checkov
+        id: scan
+        run: |
+          mkdir -p reports
+          set +e
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/src" -w /src --entrypoint checkov \
+            ghcr.io/bridgecrewio/checkov:3.4.12@sha256:a1953c4c33200d97bc71f740048cae5a5afa8a38fdd8f8fb82842e1e3071e3fb \
+            -f cdk.out/Chat-dev.template.json --framework cloudformation \
+            --skip-download --compact --quiet \
+            -o cli -o github_failed_only -o json \
+            --output-file-path console,reports/checkov.md,reports/checkov.json
+          rc=$?
+          set -e
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Checkov (exit $rc, strict=$STRICT)"
+            cat reports/checkov.md 2>/dev/null || echo '_No failed checks report._'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: checkov-report
+          path: |
+            reports/
+            cdk.out/Chat-dev.template.json
+          if-no-files-found: warn
+      - name: Enforce or warn
+        env:
+          RC: ${{ steps.scan.outputs.rc }}
+        run: |
+          [ "$RC" = 0 ] && exit 0
+          if [ "$STRICT" = true ]; then echo "::error::Checkov failed checks (exit $RC)"; exit 1; fi
+          echo "::warning::Checkov failed checks (exit $RC); report-only mode"
