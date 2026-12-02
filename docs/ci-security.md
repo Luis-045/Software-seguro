@@ -64,7 +64,9 @@ Ambos se ejecutaron con los bloques `run:` del workflow, sin cambios, y en local
 
   Así detecta regresiones en recursos nuevos, que es justo lo que pasó en este cambio.
 
-## Ciclo completo: hallazgo → bloqueo → corrección (cross-spawn)
+## Ciclo completo: hallazgo → bloqueo → corrección
+
+### Caso 1: cross-spawn (aviso existente, detectado en el primer push)
 
 | Paso | Qué pasó | Evidencia |
 |---|---|---|
@@ -75,6 +77,25 @@ Ambos se ejecutaron con los bloques `run:` del workflow, sin cambios, y en local
 | 5. Cierre | La corrida siguiente del workflow, sobre el commit de la corrección (`2ae9565`), sale en verde: los 7 jobs pasan, `npm-audit` incluido. | [Corrida 46716237966](https://github.com/Luis-045/Software-seguro/actions/runs/46716237966) |
 
 Efecto secundario del lockfile regenerado: npm marcó como `dev: true` las copias de primer nivel de `minimatch`, `semver`, `brace-expansion`, `balanced-match` y `@isaacs/nonrecursive-glob-match`. Es correcto. La única dependencia de producción que las usa, `aws-cdk-lib`, trae sus propias copias empaquetadas (`bundleDependencies`), así que las de primer nivel solo las usan herramientas de desarrollo.
+
+### Caso 2: tar (aviso publicado después del merge, detectado en `main`)
+
+Este caso muestra por qué el workflow también corre en cada push a `main` y no solo en los PR. El código no cambió: lo que cambió fue la base de avisos.
+
+| Paso | Qué pasó | Evidencia |
+|---|---|---|
+| 1. Hallazgo | El 2026-12-01 a las 19:27 UTC se publica GHSA-25mm-r35j-6hgm (alto: `UnpackSync` nunca termina la extracción síncrona después de una entrada que falla). Afecta a `tar` `>= 7.5.22, < 8.0.0`, y la primera versión corregida es 8.0.0: no hay corrección en 7.x. El lockfile tiene `tar@7.5.22`, que es **solo de desarrollo**: `@angular/cli` → `pacote@21.5.1` → `tar`, y también `pacote` → `@npmcli/run-script` → `node-gyp@12.4.0` → `tar` (la misma copia, deduplicada). No llega al código de producción ni a las Lambdas. | `gh api /advisories/GHSA-25mm-r35j-6hgm`, `npm view tar versions --json`, `npm ls tar --package-lock-only` |
+| 2. Bloqueo | La corrida de `main` tras el merge (`bb40fca`) queda en rojo: falla `SCA (npm audit, high+)`, con `tar >=7.5.22 <8.0.0, Severity: high` en el log, y los otros 6 jobs pasan. | [Corrida 46768479926](https://github.com/Luis-045/Software-seguro/actions/runs/46768479926) |
+| 3. Corrección | Se añade el override `"tar@>=7.5.22 <8.0.0": "8.0.4"` en `package.json` y se regenera el lockfile con `npm install --package-lock-only`. Se usa 8.0.4, la última 8.x publicada, en lugar de 8.0.0 (la primera corregida), para incluir los parches posteriores. | Commit `fix(deps): override tar (GHSA-25mm-r35j-6hgm)` |
+| 4. Verificación local | `npm ls tar` muestra `8.0.4 overridden` en las dos rutas. `npm ci` sale con 0. `npm audit --audit-level=high` sale con 0 (quedan los 3 moderados de glob). `npm run check` sale con 0, `npm test` da 15/15, `npm run build` compila, `npm run synth -- --quiet -c stage=dev` sintetiza y `npx ng version` carga Angular CLI 21.2.29 con tar 8.0.4 instalado. | Ejecución local del 2026-12-01 (Node 24.22.3, npm 11.19.1) |
+
+**Riesgo aceptado: salto de versión mayor.** `pacote` pide `tar@^7.4.3` y `node-gyp` pide `tar@^7.5.4`. El override les entrega un 8.x, fuera del rango semver que declaran, así que una API que cambió en tar 8 podría romperlos. Se acepta porque:
+
+- es solo de desarrollo: no se empaqueta en el frontend ni en las Lambdas;
+- tar 8 exige Node `>=22`, y tanto el CI como el entorno local usan Node 24;
+- la alternativa que no cruza de versión mayor (bajar a 7.5.21, fuera del rango afectado) deja una versión sin los parches posteriores.
+
+Lo que la verificación **no** cubre: `npx ng version` solo comprueba que el CLI carga. Ni `build`, ni `test`, ni `synth` extraen paquetes con `pacote`, que es donde se usa tar (`ng add`, `ng update`, y `node-gyp` al compilar módulos nativos). Si alguno de esos comandos falla, el primer sospechoso es este override. Hay que quitarlo cuando `pacote` y `node-gyp` declaren `tar@^8`.
 
 ## Decisiones y limitaciones conocidas
 
