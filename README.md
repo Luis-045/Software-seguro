@@ -1,4 +1,36 @@
-# Chat en AWS
+# Proyecto final de Desarrollo de Software Seguro
+
+**Integrantes**
+
+- Luis Fernando Fernández García
+- Aldo Ramón Velázquez Fonseca
+- Luis Pablo de los Reyes Rentería
+- Diego Ramón González Bravo
+
+**Base del sistema.** El punto de partida es el proyecto de Aldo Ramón Velázquez Fonseca, [A4ld0/sis-escalables-proy](https://github.com/A4ld0/sis-escalables-proy), del que este repositorio es un fork: el chat en AWS descrito más abajo, una SPA en Angular con Cognito, API Gateway HTTP y WebSocket, Lambdas, DynamoDB y SQS, desplegada con AWS CDK detrás de CloudFront y WAF.
+
+**Aportación del equipo**
+
+- Correcciones de seguridad de los hallazgos H-01 a H-13 del modelo de amenazas, entre ellas permisos IAM por función, logs de acceso y cabeceras de seguridad.
+- Pipeline de seguridad `ci-security.yml` (gitleaks, Semgrep, CodeQL, npm audit, SBOM con Grype, OSV-Scanner y Checkov).
+- Dependencias vulnerables detectadas por el pipeline y corregidas: `cross-spawn` (crítica) y `tar` (alta).
+- CSP endurecida y `Permissions-Policy`, verificadas con ZAP.
+- Dominio de Cognito sin el ID de la cuenta de AWS.
+- Despliegue con GitHub Actions mediante OIDC y un rol de AWS de permisos mínimos, sin claves de larga duración.
+- Protección de `main` con 6 checks obligatorios y 1 aprobación.
+- Modelo de amenazas y requerimientos de seguridad.
+- Pruebas de seguridad antes y después de las correcciones, incluidas pruebas dinámicas (DAST).
+
+**Índice de documentación**
+
+- [Requerimientos de seguridad](docs/requerimientos-seguridad.md)
+- [Modelo de amenazas](docs/modelo-amenazas.md)
+- [Pipeline de seguridad en CI](docs/ci-security.md)
+- [Resultados de pruebas de seguridad](docs/security-tests/)
+- [Reportes de seguridad del chat](seguridad/)
+- [Política de seguridad](SECURITY.md)
+
+## Chat en AWS
 
 Aplicación web en Angular y TypeScript con infraestructura en AWS CDK. Cognito gestiona el acceso. La SPA se sirve desde un bucket privado de S3 mediante CloudFront y WAF. API Gateway HTTP y WebSocket ejecutan funciones Lambda. DynamoDB conserva el historial. DynamoDB Streams entrega los mensajes y SQS conserva los fallos agotados y procesa solicitudes de borrado.
 
