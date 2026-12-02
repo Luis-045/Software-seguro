@@ -27,7 +27,9 @@ const app = new cdk.App();
 const stage = String(app.node.tryGetContext('stage') ?? 'dev');
 if (!/^[a-z][a-z0-9-]{1,18}$/.test(stage)) throw new Error('stage inválido');
 const stack = new cdk.Stack(app,'Chat-'+stage,{env:{account:process.env.CDK_DEFAULT_ACCOUNT,region:'us-east-1'}});
-const config = (key: string) => String(app.node.tryGetContext(key) ?? '');
+// Per-stage defaults live in cdk.json (context.stages.<stage>); an explicit -c key=value still wins.
+const stageConfig: Record<string, unknown> = app.node.tryGetContext('stages')?.[stage] ?? {};
+const config = (key: string) => String(app.node.tryGetContext(key) ?? stageConfig[key] ?? '');
 const sitePaused = new cdk.CfnParameter(stack,'SitePaused',{
   type:'String',allowedValues:['true','false'],default:'false',
   description:'Disable the CloudFront site and remove its AWS WAF web ACL while paused.',
@@ -223,8 +225,9 @@ wsStageResource.accessLogSettings = apiAccessLogs('SocketAccessLogs');
 const websiteHeaders = new cf.ResponseHeadersPolicy(stack,'ChatSecurityHeaders',{
   securityHeadersBehavior:{
     contentSecurityPolicy:{override:true,contentSecurityPolicy:[
-      "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-      "object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'", "worker-src 'self'",
+      // No inline styles: the SPA uses only src/styles.css. Component `styles`/`styleUrl` or `style=` attributes would be blocked.
+      "default-src 'self'", "script-src 'self'", "style-src 'self'",
+      "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'", "worker-src 'self'",
       // HTTP CORS needs the distribution hostname, so using the API resource here would create a dependency cycle.
       "img-src 'self' https: data:", `connect-src 'self' https://*.execute-api.${stack.region}.${cdk.Aws.URL_SUFFIX} ${wsStage.url} ${domain.baseUrl()}`,
     ].join('; ')},
@@ -233,6 +236,9 @@ const websiteHeaders = new cf.ResponseHeadersPolicy(stack,'ChatSecurityHeaders',
     referrerPolicy:{override:true,referrerPolicy:cf.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN},
     frameOptions:{override:true,frameOption:cf.HeadersFrameOption.DENY},
   },
+  customHeadersBehavior:{customHeaders:[
+    {header:'Permissions-Policy',value:'camera=(), microphone=(), geolocation=(), payment=(), usb=()',override:true},
+  ]},
 });
 edgeResource.addPropertyOverride('DistributionConfig.DefaultCacheBehavior.ResponseHeadersPolicyId',websiteHeaders.responseHeadersPolicyId);
 for (const func of [socketHandler,fanout]) wsStage.grantManagementApiAccess(func);

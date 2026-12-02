@@ -1,0 +1,4 @@
+NAME       INSTALLED  FIXED IN  TYPE  VULNERABILITY        SEVERITY  EPSS         RISK  
+glob       13.0.6     14.0.2    npm   GHSA-3g3m-2fjr-6pw4  Medium    0.6% (43rd)  0.3   
+minimatch  10.2.6     11.0.1    npm   GHSA-g3hv-75wg-m249  Medium    0.5% (37th)  0.3   
+esbuild    0.27.7     0.28.1    npm   GHSA-g7r4-m6w7-qqqr  Low       N/A          N/A

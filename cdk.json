@@ -1,1 +1,11 @@
-{"app":"npx tsx infra/app.ts","output":"cdk.out"}
+{
+  "app": "npx tsx infra/app.ts",
+  "output": "cdk.out",
+  "context": {
+    "stages": {
+      "dev": {
+        "domainPrefix": "softseg-chat-dev"
+      }
+    }
+  }
+}
