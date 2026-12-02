@@ -1,4 +1,36 @@
-# Chat en AWS
+# Proyecto final de Desarrollo de Software Seguro
+
+**Integrantes**
+
+- Luis Fernando Fernández García
+- Aldo Ramón Velázquez Fonseca
+- Luis Pablo de los Reyes Rentería
+- Diego Ramón González Bravo
+
+**Base del sistema.** El punto de partida es el proyecto de Aldo Ramón Velázquez Fonseca, [A4ld0/sis-escalables-proy](https://github.com/A4ld0/sis-escalables-proy), del que este repositorio es un fork: el chat en AWS descrito más abajo, una SPA en Angular con Cognito, API Gateway HTTP y WebSocket, Lambdas, DynamoDB y SQS, desplegada con AWS CDK detrás de CloudFront y WAF.
+
+**Aportación del equipo**
+
+- Correcciones de seguridad de los hallazgos H-01 a H-13 del modelo de amenazas, entre ellas permisos IAM por función, logs de acceso y cabeceras de seguridad.
+- Pipeline de seguridad `ci-security.yml` (gitleaks, Semgrep, CodeQL, npm audit, SBOM con Grype, OSV-Scanner y Checkov).
+- Dependencias vulnerables detectadas por el pipeline y corregidas: `cross-spawn` (crítica) y `tar` (alta).
+- CSP endurecida y `Permissions-Policy`, verificadas con ZAP.
+- Dominio de Cognito sin el ID de la cuenta de AWS.
+- Despliegue con GitHub Actions mediante OIDC y un rol de AWS de permisos mínimos, sin claves de larga duración.
+- Protección de `main` con 6 checks obligatorios y 1 aprobación.
+- Modelo de amenazas y requerimientos de seguridad.
+- Pruebas de seguridad antes y después de las correcciones, incluidas pruebas dinámicas (DAST).
+
+**Índice de documentación**
+
+- [Requerimientos de seguridad](docs/requerimientos-seguridad.md)
+- [Modelo de amenazas](docs/modelo-amenazas.md)
+- [Pipeline de seguridad en CI](docs/ci-security.md)
+- [Resultados de pruebas de seguridad](docs/security-tests/)
+- [Reportes de seguridad del chat](seguridad/)
+- [Política de seguridad](SECURITY.md)
+
+## Chat en AWS
 
 Aplicación web en Angular y TypeScript con infraestructura en AWS CDK. Cognito gestiona el acceso. La SPA se sirve desde un bucket privado de S3 mediante CloudFront y WAF. API Gateway HTTP y WebSocket ejecutan funciones Lambda. DynamoDB conserva el historial. DynamoDB Streams entrega los mensajes y SQS conserva los fallos agotados y procesa solicitudes de borrado.
 
@@ -8,7 +40,7 @@ El [reporte de pruebas de seguridad](seguridad/pruebas-de-seguridad.md) reúne e
 
 El [reporte de correcciones](seguridad/correcciones-de-seguridad.md) compara los hallazgos con los cambios aplicados y documenta cómo se verificaron.
 
-## Validar sin crear recursos
+### Validar sin crear recursos
 
 Requiere Node.js 22.12+ o 24, npm y una terminal en esta carpeta.
 
@@ -22,7 +54,7 @@ npm run synth
 
 La síntesis prepara CloudFormation y empaqueta la SPA y las Lambdas. La prueba local simula un conflicto de escritura entre dos reintentos del mismo mensaje. Para iniciar Angular por separado, `npm start` sirve la SPA, pero el acceso y el chat requieren el `config.json` generado durante el despliegue y servicios disponibles en AWS.
 
-## Desplegar más adelante
+### Desplegar más adelante
 
 Usa una cuenta de pruebas con credenciales de AWS, permiso para crear los recursos y un nombre de entorno único por cuenta. La pila principal usa `us-east-1` para alojar también el WAF de CloudFront. El rol de CloudFormation debe poder resolver los secretos que se configuren.
 
@@ -39,7 +71,7 @@ npx cdk deploy -c stage=dev --profile mi-perfil
 
 Abre el valor `SiteUrl` de la salida. El sitio obtiene sus URL de API y los parámetros públicos de Cognito de `/config.json`. Conserva el mismo `stage` al actualizar. Si necesitas un prefijo de Cognito distinto, pásalo con `-c domainPrefix=prefijo-unico` desde el primer despliegue. Los recursos retenidos y la protección contra borrado requieren una decisión explícita antes de retirar un entorno.
 
-### Pausar el sitio
+#### Pausar el sitio
 
 `SitePaused=true` desactiva la distribución de CloudFront y retira su ACL de WAF. CloudFormation conserva el valor en despliegues posteriores. Para volver a habilitar el sitio y restaurar su WAF, usa el mismo perfil y entorno del despliegue original.
 
@@ -47,7 +79,7 @@ Abre el valor `SiteUrl` de la salida. El sitio obtiene sus URL de API y los par�
 npx cdk deploy Chat-dev -c stage=dev --parameters Chat-dev:SitePaused=false --profile mi-perfil
 ```
 
-### Inicio de sesión federado
+#### Inicio de sesión federado
 
 Configura las aplicaciones en cada proveedor y registra la URL `FederationCallback` de la salida para OAuth. Para el proveedor SAML, registra la salida `SamlAcs` y usa `urn:amazon:cognito:sp:USER_POOL_ID` como identificador del proveedor de servicio. Crea los siguientes secretos JSON en Secrets Manager y pásale al CDK **sus nombres**.
 
@@ -61,12 +93,12 @@ Configura las aplicaciones en cada proveedor y registra la URL `FederationCallba
 
 Configura el proveedor para que Cognito reciba un correo y el indicador `email_verified`. Solo las cuentas verificadas pueden usar la API y aparecer en búsquedas por correo. Para Facebook y SAML, indica un atributo firmado que acredite la titularidad con `-c FacebookVerifiedEmailClaim=atributo` o `-c CorporateVerifiedEmailClaim=atributo`. Habilita los proveedores que puedan acreditar la titularidad. La aplicación identifica cada cuenta mediante su `sub` de Cognito.
 
-### Notificaciones
+#### Notificaciones
 
 - Web Push. Genera un par VAPID con `npx web-push generate-vapid-keys --json`. Guarda las claves y `subject` (por ejemplo, un contacto `mailto:`) en un secreto JSON. Pasa `-c vapidSecret=nombre-del-secreto -c vapidPublicKey=clave-publica`. Cada usuario habilita las notificaciones desde su perfil en un navegador compatible.
 - Correo. Verifica en SES la dirección remitente en `us-east-1`, configura el acceso a producción si lo requiere el entorno y pasa `-c digestFrom=correo-verificado`. Cada usuario puede activar el resumen diario en su perfil.
 
-## Comprobación funcional en AWS
+### Comprobación funcional en AWS
 
 | Requisito | Comprobación |
 | --- | --- |
@@ -82,7 +114,7 @@ Configura el proveedor para que Cognito reciba un correo y el indicador `email_v
 | F14 | Bloquea y desbloquea, reporta una conversación, abandona y elimina un grupo. |
 | F15 | Exporta los datos, vuelve a autenticarte para solicitar el borrado y verifica en AWS el registro de solicitudes, la cola de privacidad, la eliminación en Cognito y la anonimización de los mensajes. |
 
-## Diferencias y validaciones pendientes
+### Diferencias y validaciones pendientes
 
 - La secuencia, el mensaje y la clave de reintento se guardan en una transacción. Las conexiones se registran en DynamoDB. Agrega `-c redis=true` para habilitar ElastiCache Serverless (Valkey compatible con Redis) para presencia y el límite de eventos de escritura. La opción crea una VPC y dos NAT Gateways para las Lambdas que consultan la caché, con costos recurrentes. Si falla la caché, las Lambdas recurren a DynamoDB. La bandeja usa un índice de DynamoDB actualizado por el fan-out. El orden puede tardar en reflejar un mensaje y la actualización agrega una escritura por destinatario.
 - El historial se conserva en DynamoDB para lectura, exportación y anonimización. No se configuró la ruta de archivado con Firehose, S3 y Athena.
